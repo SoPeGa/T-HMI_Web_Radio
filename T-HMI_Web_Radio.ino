@@ -1,26 +1,32 @@
 #include <WiFiManager.h>
 #include <HTTPClient.h>
 #include <Audio.h>
-#include <TFT_eSPI.h>   // TFT display library
+#include <TFT_eSPI.h>
 #include <SPI.h>
 #include <XPT2046_Touchscreen.h>
-#include <Preferences.h>  // Biblioteca pentru stocarea in NVS (non-volatile storage)
+#include <Preferences.h>
 
-// touch screen
+// --- Pin Definitions ---
+// Touch screen controller
 #define SCLK_PIN 1
 #define MISO_PIN 4
 #define MOSI_PIN 3
 #define CS_PIN   2
-#define TIRQ_PIN  9
+#define TIRQ_PIN 9
 
-// Power pin for the touchscreen
-#define PWR_EN_PIN  (10)
-#define PWR_ON_PIN  (14)
+// Power enable for the display and touch controller
+#define PWR_EN_PIN 10
+#define PWR_ON_PIN 14
 
-//WiFi Connection
+// I2S audio pins
+#define I2S_DOUT 43
+#define I2S_BCLK 44
+#define I2S_LRC  18
+
+// --- WiFi & Radio ---
 WiFiManager myWiFi;
 
-// Radio URLs
+// List of web radio stream URLs
 const char* radioURLs[] = {
   "http://stream.otvoreni.hr/otvoreni",
   "http://live.electricfm.com/electricfm",
@@ -39,64 +45,62 @@ const char* radioURLs[] = {
 
 };
 
-//Constant definitions
+// --- Global State Variables ---
 const int numberOfChannels = sizeof(radioURLs) / sizeof(radioURLs[0]);
 int currentChannel = 0;
 int volume = 5;
 
-// Preferences object for saving the last station
-Preferences preferences;
-
-// TFT display and touch screen instances
+// --- System Objects & Instances ---
+Preferences preferences; // For saving settings to non-volatile storage
 TFT_eSPI tft = TFT_eSPI();
-XPT2046_Touchscreen ts(CS_PIN, TIRQ_PIN); 
+XPT2046_Touchscreen ts(CS_PIN, TIRQ_PIN);
+Audio audio; // Audio decoder
 
-// I2S pin configuration for ESP32
-#define I2S_DOUT 43
-#define I2S_BCLK 44
-#define I2S_LRC 18
+// --- UI & Layout Constants ---
 
-// Color constants
-#define TFT_DARKBLUE  0x0000
-#define TFT_DARKGREEN 0x03E0
+// Screen dimensions
+const int SCREEN_WIDTH = 240;
+const int SCREEN_HEIGHT = 320;
 
-// Audio object for decoding
-Audio audio;
+// Button dimensions and positions
+const int BTN_W = 100;
+const int BTN_H = 50;
+const int BTN_PADDING = 10;
+const int BTN_Y1 = 200;
+const int BTN_Y2 = 260;
+const int BTN_X1 = 10;
+const int BTN_X2 = 130;
 
-// Draw a button on the screen
-void drawButton(int x, int y, int width, int height, const char* label, uint16_t color) {
-  tft.fillRect(x, y, width, height, color);
-  tft.setCursor(x + 25, y + 25);
-  tft.setTextColor(TFT_WHITE);
-  tft.setFreeFont(&FreeMonoBold9pt7b);
-  tft.println(label);
-}
+// A simple struct to define a rectangular area
+struct Rect {
+  int x, y, w, h;
+};
 
-// Draw all buttons on the screen
-void drawButtons() {
-  drawButton(10, 200, 100, 50, "Prev", TFT_BLUE);
-  drawButton(130, 200, 100, 50, "Next", TFT_BLUE);
-  drawButton(10, 260, 100, 50, "Vol -", TFT_DARKGREEN);
-  drawButton(130, 260, 100, 50, "Vol +", TFT_DARKGREEN);
-}
+// Define button areas
+Rect prevButton = {BTN_X1, BTN_Y1, BTN_W, BTN_H};
+Rect nextButton = {BTN_X2, BTN_Y1, BTN_W, BTN_H};
+Rect volDownButton = {BTN_X1, BTN_Y2, BTN_W, BTN_H};
+Rect volUpButton = {BTN_X2, BTN_Y2, BTN_W, BTN_H};
 
-// Display current volume level
-void displayVolume() {
-  tft.fillRect(0, 160, tft.width(), 40, TFT_BLACK);  // Clear volume area
-  tft.setCursor(10, 175);
-  tft.setTextColor(TFT_WHITE);
-  tft.setFreeFont(&FreeMonoBold9pt7b);
-  tft.printf("Volume: %d\n", volume);
-}
+// Color palette
+#define COLOR_BG      TFT_BLACK
+#define COLOR_BTN     TFT_BLUE
+#define COLOR_BTN_ALT TFT_DARKGREEN
+#define COLOR_BTN_FG  TFT_WHITE
+#define COLOR_BTN_PRESSED TFT_DARKGREY
+#define COLOR_TEXT    TFT_WHITE
+#define COLOR_INFO    TFT_YELLOW
 
-// Connect to the current radio stream
+// --- Radio & Audio Functions ---
+
+// Connect to the specified radio stream URL
 void connectToRadio(const char* url) {
   Serial.print("Connecting to radio: ");
   Serial.println(url);
   audio.connecttohost(url);
 }
 
-// Change the radio channel
+// Change the radio channel, save the new station, and connect
 void changeChannel(int direction) {
   currentChannel = (currentChannel + direction + numberOfChannels) % numberOfChannels;  // Cycle channels
 
@@ -108,25 +112,63 @@ void changeChannel(int direction) {
   connectToRadio(radioURLs[currentChannel]);
 }
 
+// --- UI Drawing Functions ---
+
+// Draw a button on the screen
+void drawButton(const Rect& r, const char* label, uint16_t color) {
+  tft.fillRect(r.x, r.y, r.w, r.h, color);
+  tft.setCursor(r.x + 25, r.y + 25);
+  tft.setTextColor(TFT_WHITE);
+  tft.setFreeFont(&FreeMonoBold9pt7b);
+  tft.println(label);
+}
+
+// Draw all buttons on the screen
+void drawButtons() {
+  drawButton(prevButton, "Prev", COLOR_BTN);
+  drawButton(nextButton, "Next", COLOR_BTN);
+  drawButton(volDownButton, "Vol -", COLOR_BTN_ALT);
+  drawButton(volUpButton, "Vol +", COLOR_BTN_ALT);
+}
+
+// Display current volume level
+void displayVolume() {
+  tft.fillRect(0, 160, SCREEN_WIDTH, 40, COLOR_BG);  // Clear volume area
+  tft.setCursor(10, 175);
+  tft.setTextColor(COLOR_TEXT);
+  tft.setFreeFont(&FreeMonoBold9pt7b);
+  tft.printf("Volume: %d\n", volume);
+}
+
+// --- Touch Handling ---
+
+// Helper function to check if a touch point is inside a given rectangle
+bool isTouchInside(int x, int y, const Rect& r) {
+  return (x >= r.x && x <= (r.x + r.w) && y >= r.y && y <= (r.y + r.h));
+}
+
 // Handle touch events
 void handleTouchEvent(int x, int y) {
-
-  if (x >= 2200 && x <= 3600 && y >= 2400 && y <= 2900) {
+  if (isTouchInside(x, y, prevButton)) {
+    drawButton(prevButton, "Prev", COLOR_BTN_PRESSED); // Feedback
     changeChannel(-1); // Prev channel
-    drawButton(10, 200, 100, 50, "Prev", TFT_DARKBLUE); // Feedback
-  } else if (x >= 450 && x <= 1850 && y >= 2400 && y <= 2900) {
+  } else if (isTouchInside(x, y, nextButton)) {
+    drawButton(nextButton, "Next", COLOR_BTN_PRESSED); // Feedback
     changeChannel(1); // Next channel
-    drawButton(130, 200, 100, 50, "Next", TFT_DARKBLUE); // Feedback
-  } else if (x >= 2200 && x <= 3600 && y >= 3000 && y <= 3600) {
-    if (volume > 0) volume--;  // Decrease volume
-    audio.setVolume(volume);
-    drawButton(10, 260, 100, 50, "Vol -", TFT_DARKGREEN); // Feedback
-    displayVolume();
-  } else if (x >= 450 && x <= 1850 && y >= 3000 && y <= 3600) {
-    if (volume < 21) volume++;  // Increase volume
-    audio.setVolume(volume);
-    drawButton(130, 260, 100, 50, "Vol +", TFT_DARKGREEN); // Feedback
-    displayVolume();
+  } else if (isTouchInside(x, y, volDownButton)) {
+    if (volume > 0) {
+      volume--;
+      audio.setVolume(volume);
+      displayVolume();
+      drawButton(volDownButton, "Vol -", COLOR_BTN_PRESSED); // Feedback
+    }
+  } else if (isTouchInside(x, y, volUpButton)) {
+    if (volume < 21) {
+      volume++;
+      audio.setVolume(volume);
+      displayVolume();
+      drawButton(volUpButton, "Vol +", COLOR_BTN_PRESSED); // Feedback
+    }
   }
 }
 
@@ -134,20 +176,37 @@ void handleTouchEvent(int x, int y) {
 void checkTouch() {
   if (ts.touched()) {
     TS_Point p = ts.getPoint();
-    // Map the touch coordinates to the screen coordinates
-    int x = map(p.x, 0, 240, 0, tft.width());
-    int y = map(p.y, 0, 320, 0, tft.height());
 
-    delay(100);
+    // Raw touch coordinates can be noisy; a small delay can help debounce.
+    delay(50);
+
+    // Get a second point to see if the touch is stable
+    TS_Point p2 = ts.getPoint();
+    if (abs(p.x - p2.x) > 20 || abs(p.y - p2.y) > 20) {
+        // Not a stable touch, likely a swipe or noise, so ignore
+        return;
+    }
+
+    // Map the touch coordinates to the screen coordinates
+    // Note: The mapping values might need calibration for your specific screen.
+    // XPT2046 min/max are ~180-3850, TFT is 0-240
+    // YPT2046 min/max are ~240-3850, TFT is 0-320
+    int x = map(p.x, 200, 3800, 0, SCREEN_WIDTH);
+    int y = map(p.y, 200, 3800, 0, SCREEN_HEIGHT);
 
     handleTouchEvent(x, y);
-    drawButtons();  // Redraw buttons after feedback
+
+    // Redraw buttons to restore their original color after feedback
+    delay(100); // Wait a moment to show the pressed color
+    drawButtons();
   }
 }
 
-// Handle metadata from audio stream
+// --- Core Functions ---
+
+// Callback function to handle audio stream metadata
 void audio_info(const char* info) {
-  Serial.print("info: ");
+  Serial.print("Info: ");
   Serial.println(info);
 
   const char* nameTag = "icy-name:";
@@ -159,9 +218,9 @@ void audio_info(const char* info) {
     Serial.print("Channel Name: ");
     Serial.println(nameStart);
 
-    tft.fillRect(0, 20, tft.width(), 50, TFT_BLACK);  // Clear area
+    tft.fillRect(0, 20, SCREEN_WIDTH, 50, COLOR_BG);  // Clear area
     tft.setCursor(0, 30);
-    tft.setTextColor(TFT_WHITE);
+    tft.setTextColor(COLOR_TEXT);
     tft.setFreeFont(&FreeMonoBold9pt7b);
     tft.println(nameStart);
   }
@@ -175,9 +234,9 @@ void audio_info(const char* info) {
     Serial.print("Stream Title: ");
     Serial.println(titleStart);
 
-    tft.fillRect(0, 80, tft.width(), 70, TFT_BLACK);  // Clear area
+    tft.fillRect(0, 80, SCREEN_WIDTH, 70, COLOR_BG);  // Clear area
     tft.setCursor(0, 90);
-    tft.setTextColor(TFT_YELLOW);
+    tft.setTextColor(COLOR_INFO);
     tft.setFreeFont(&FreeMono9pt7b);
     tft.println(titleStart);
   }
@@ -185,15 +244,15 @@ void audio_info(const char* info) {
 // Show message for no Wi-Fi connection
 void show_Message_No_Connection(WiFiManager* myWiFi) {
   tft.fillScreen(TFT_NAVY);
-  tft.setTextColor(TFT_YELLOW);
+  tft.setTextColor(COLOR_INFO);
   tft.setCursor(10, 10);
   tft.setFreeFont(&FreeMono9pt7b);
   tft.println(F("WiFi: no connection.\nConnect to hotspot 'My_Radio'\nand open a browser\nat 192.168.4.1\nto enter network credentials."));
 }
 
-// Setup function
+// Initial setup function, runs once at startup
 void setup() {
-  // Power pin enable
+  // Power on the display and touch controller
   pinMode(PWR_ON_PIN, OUTPUT);
   digitalWrite(PWR_ON_PIN, HIGH);
   
@@ -213,8 +272,8 @@ void setup() {
   // TFT display setup
   tft.init();
   tft.setRotation(0);
-  tft.fillScreen(TFT_BLACK);
-  tft.setTextColor(TFT_WHITE);
+  tft.fillScreen(COLOR_BG);
+  tft.setTextColor(COLOR_TEXT);
 
   // Wi-Fi setup
   myWiFi.setAPCallback(show_Message_No_Connection);
@@ -239,9 +298,9 @@ void setup() {
   displayVolume();
 }
 
-// Main loop function
+// Main loop, runs repeatedly
 void loop() {
-  audio.loop();  // Audio playback loop
-  checkTouch();  // Check for touch inputs
+  audio.loop();  // Must be called regularly to keep audio playing
+  checkTouch();  // Check for and handle touch screen inputs
 }
 
